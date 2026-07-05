@@ -25,6 +25,7 @@
             <expires type=".\ExpiresField"/>
             <authorizedkeys type=".\StoreB64Field"/>
             <otp_seed type="TextField"/>
+            <webauthn_credentials type=".\WebAuthnCredentialField"/>
             <shell type="JsonKeyValueStoreField">
                 <ConfigdPopulateAct>system list shells</ConfigdPopulateAct>
                 <BlankDesc>Default (none for all but root)</BlankDesc>
