@@ -3008,6 +3008,9 @@ function DHCP6_Config_File_Basic($interface, $wancfg, $wanif, $default_id)
                     if (isset($lancfg['track6_ifid'])) {
                         $pd_conf .= "    ifid {$lancfg['track6_ifid']};\n";
                     }
+                    if (!empty($lancfg['track6_allow_missing'])) {
+                        $pd_conf .= "    allow-missing;\n";
+                    }
                     $pd_conf .= "  };\n";
 
                     $id = strlen($lancfg['track6_assoc_pd'] ?? '') ? $lancfg['track6_assoc_pd'] : $default_id;
@@ -3188,6 +3191,9 @@ function DHCP6_Config_File_Advanced($interface, $wancfg, $wanif, $default_id)
                 }
                 if (isset($lancfg['track6_ifid'])) {
                     $id_assoc_statement_prefix .= "    ifid {$lancfg['track6_ifid']};\n";
+                }
+                if (!empty($lancfg['track6_allow_missing'])) {
+                    $id_assoc_statement_prefix .= "    allow-missing;\n";
                 }
                 $id_assoc_statement_prefix .= "  };\n";
             }
