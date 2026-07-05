@@ -129,6 +129,71 @@ function check_security_http_referer_enforcement()
     return false;
 }
 
+/**
+ * list the configured WebGui authentication servers of type webauthn
+ * @return array authserver name keyed list of LocalWebAuthn connectors
+ */
+function webauthn_gui_servers()
+{
+    $result = [];
+    $authFactory = new \OPNsense\Auth\AuthenticationFactory();
+    $service = $authFactory->getService('WebGui');
+    if ($service !== null) {
+        foreach ($service->supportedAuthenticators() as $authname) {
+            $auth = $authFactory->get($authname);
+            if ($auth instanceof \OPNsense\Auth\LocalWebAuthn) {
+                $result[$authname] = $auth;
+            }
+        }
+    }
+    return $result;
+}
+
+/**
+ * establish the web session for an authenticated user and redirect to the requested page
+ * @param string $username authenticated username
+ * @param OPNsense\Auth\IAuthConnector $authenticator authenticator that granted access
+ * @param string|null $password password when known, used for password policy validation
+ */
+function finish_webgui_login($username, $authenticator, $password = null)
+{
+    global $config;
+
+    // Generate a new id to avoid session fixation
+    session_regenerate_id();
+    $_SESSION['Username'] = $authenticator->getUserName($username);
+    $_SESSION['last_access'] = time();
+    $_SESSION['protocol'] = $config['system']['webgui']['protocol'];
+    if ($authenticator != null && $authenticator->shouldChangePassword($_SESSION['Username'], $password)) {
+        $_SESSION['user_shouldChangePassword'] = true;
+    }
+    if (!isset($config['system']['webgui']['quietlogin'])) {
+        auth_log(sprintf("Successful login for user '%s' from: %s", $username, $_SERVER['REMOTE_ADDR']), LOG_NOTICE);
+    }
+    if (!empty($_GET['url'])) {
+        $uri = (new OPNsense\Core\SanitizeFilter())->sanitize($_GET['url'], 'local_uri');
+        if (!empty($uri)) {
+            /**
+             * Intentionally kept url_safe(), although vsprintf isn't a safety measure here.
+             * ref https://github.com/opnsense/core/issues/1168
+             */
+            header(url_safe("Location: {$uri}"));
+        }
+    } elseif (!empty($_SESSION['user_shouldChangePassword'])) {
+        header("Location: /ui/user_portal");
+    } else {
+        if ($_SERVER['REQUEST_URI'] == "/") {
+            // default landing page
+            $acl = new OPNsense\Core\ACL();
+            $url = $acl->getLandingPage($_SESSION['Username']);
+            header(url_safe("Location: /{$url}"));
+        } else {
+            header(url_safe("Location: {$_SERVER['REQUEST_URI']}"));
+        }
+    }
+    exit;
+}
+
 function session_auth()
 {
     global $config;
@@ -166,47 +231,92 @@ function session_auth()
         }
     }
 
+    /* Start a passwordless WebAuthn (passkey) login, issues the assertion challenge */
+    if (isset($_POST['webauthn_start']) && empty($_SESSION['Username'])) {
+        header("Content-Type: application/json");
+        foreach (webauthn_gui_servers() as $authname => $auth) {
+            if ($auth->isPasswordlessEnabled()) {
+                $begin = $auth->webauthn()->assertBegin([], true);
+                if ($begin !== null) {
+                    $_SESSION['webauthn_auth'] = [
+                        'mode' => 'passwordless',
+                        'challenge' => $begin['challenge'],
+                        'authserver' => $authname,
+                        'expires' => time() + 300
+                    ];
+                    session_write_close();
+                    echo json_encode(['status' => 'ok', 'args' => $begin['args']]);
+                    exit;
+                }
+            }
+        }
+        session_write_close();
+        echo json_encode(['status' => 'failed']);
+        exit;
+    }
+
+    /* Validate a WebAuthn assertion, second factor (step 2) or passwordless */
+    if (isset($_POST['webauthn_login']) && !empty($_POST['webauthn_response']) && empty($_SESSION['Username'])) {
+        $webauthn_start_time = microtime(true);
+        $pending = $_SESSION['webauthn_auth'] ?? null;
+        /* challenges are single use, drop the pending state before validation */
+        unset($_SESSION['webauthn_auth']);
+        $username = false;
+        $auth = null;
+        if (is_array($pending) && !empty($pending['expires']) && $pending['expires'] >= time()) {
+            $auth = (new \OPNsense\Auth\AuthenticationFactory())->get($pending['authserver']);
+            if ($auth instanceof \OPNsense\Auth\LocalWebAuthn) {
+                if ($pending['mode'] == 'passwordless') {
+                    $username = $auth->authenticatePasswordless($_POST['webauthn_response'], $pending['challenge']);
+                } elseif ($pending['mode'] == '2fa' && !empty($pending['username'])) {
+                    if ($auth->verifyAssertion($pending['username'], $_POST['webauthn_response'], $pending['challenge'])) {
+                        $username = $pending['username'];
+                    }
+                }
+            }
+        }
+        if ($username !== false) {
+            finish_webgui_login($username, $auth);
+            /* not reached */
+        }
+        /* pad failures to roughly the same delay as failed password logins */
+        $elapsed = microtime(true) - $webauthn_start_time;
+        if ($elapsed < 2) {
+            usleep((int)((2 - $elapsed) * 1000000));
+        }
+        auth_log("Web GUI webauthn authentication error from {$_SERVER['REMOTE_ADDR']}");
+    }
+
     /* Validate incoming login request */
     if (isset($_POST['login']) && !empty($_POST['usernamefld']) && !empty($_POST['passwordfld'])) {
         $authFactory = new \OPNsense\Auth\AuthenticationFactory();
         $is_authenticated = $authFactory->authenticate("WebGui", $_POST['usernamefld'], $_POST['passwordfld']);
 
         if ($is_authenticated) {
-            $authenticator = $authFactory->lastUsedAuth;
-            // Generate a new id to avoid session fixation
-            session_regenerate_id();
-            $_SESSION['Username'] = $authenticator->getUserName($_POST['usernamefld']);
-            $_SESSION['last_access'] = time();
-            $_SESSION['protocol'] = $config['system']['webgui']['protocol'];
-            if ($authenticator != null && $authenticator->shouldChangePassword($_SESSION['Username'], $_POST['passwordfld'])) {
-                $_SESSION['user_shouldChangePassword'] = true;
-            }
-            if (!isset($config['system']['webgui']['quietlogin'])) {
-                auth_log(sprintf("Successful login for user '%s' from: %s", $_POST['usernamefld'], $_SERVER['REMOTE_ADDR']), LOG_NOTICE);
-            }
-            if (!empty($_GET['url'])) {
-                $uri = (new OPNsense\Core\SanitizeFilter())->sanitize($_GET['url'], 'local_uri');
-                if (!empty($uri)) {
-                    /**
-                     * Intentionally kept url_safe(), although vsprintf isn't a safety measure here.
-                     * ref https://github.com/opnsense/core/issues/1168
-                     */
-                    header(url_safe("Location: {$uri}"));
-                }
-            } elseif (!empty($_SESSION['user_shouldChangePassword'])) {
-                header("Location: /ui/user_portal");
-            } else {
-                if ($_SERVER['REQUEST_URI'] == "/") {
-                    // default landing page
-                    $acl = new OPNsense\Core\ACL();
-                    $url = $acl->getLandingPage($_SESSION['Username']);
-                    header(url_safe("Location: /{$url}"));
-                } else {
-                    header(url_safe("Location: {$_SERVER['REQUEST_URI']}"));
-                }
-            }
-            exit;
+            finish_webgui_login($_POST['usernamefld'], $authFactory->lastUsedAuth, $_POST['passwordfld']);
+            /* not reached */
         } else {
+            /*
+             * A WebAuthn authenticator can not succeed from a single username/password
+             * exchange, when the password matches and the user holds registered passkeys
+             * continue with the assertion ceremony as second factor.
+             */
+            foreach (webauthn_gui_servers() as $authname => $auth) {
+                $started = $auth->startSecondFactor($_POST['usernamefld'], $_POST['passwordfld']);
+                if ($started !== false) {
+                    $_SESSION['webauthn_auth'] = [
+                        'mode' => '2fa',
+                        'username' => $_POST['usernamefld'],
+                        'challenge' => $started['challenge'],
+                        'authserver' => $authname,
+                        'expires' => time() + 300
+                    ];
+                    session_write_close();
+                    set_language();
+                    display_webauthn_form($started['args']);
+                    exit;
+                }
+            }
             auth_log("Web GUI authentication error for '{$_POST['usernamefld']}' from {$_SERVER['REMOTE_ADDR']}");
         }
     }
@@ -265,7 +375,14 @@ function session_auth()
 /* Authenticate user - exit if failed */
 if (!session_auth()) {
     set_language();
-    display_login_form(!empty($_POST['usernamefld']) ? gettext('Wrong username or password.') : null);
+    if (!empty($_POST['webauthn_login'])) {
+        $login_error = gettext('Authentication failed.');
+    } elseif (!empty($_POST['usernamefld'])) {
+        $login_error = gettext('Wrong username or password.');
+    } else {
+        $login_error = null;
+    }
+    display_login_form($login_error);
     exit;
 }
 
@@ -350,6 +467,14 @@ function display_login_form($Login_Error)
 
     $product = product::getInstance();
 
+    $webauthn_passwordless = false;
+    foreach (webauthn_gui_servers() as $auth) {
+        if ($auth->isPasswordlessEnabled() && $auth->webauthn()->isAvailable()) {
+            $webauthn_passwordless = true;
+            break;
+        }
+    }
+
     setcookie("cookie_test", bin2hex(random_bytes(16)), time() + 3600, '/', '', $config['system']['webgui']['protocol'] == 'https', true);
     $have_cookies = isset($_COOKIE["cookie_test"]);
     ?><!doctype html>
@@ -418,6 +543,40 @@ function display_login_form($Login_Error)
 </div>
 <?php    endforeach;?>
 
+<?php    if ($webauthn_passwordless): ?>
+<div class="login-sso-link-container">
+    <form method="post" id="webauthn_pl_form" style="display:none">
+        <input type="hidden" name="webauthn_login" value="1" />
+        <input type="hidden" name="webauthn_response" id="webauthn_pl_response" value="" />
+    </form>
+    <a href="#" id="webauthn_pl_btn" style="display:none">
+        <i class="fa fa-key"></i> <?= gettext('Sign in with a passkey') ?>
+    </a>
+</div>
+<script src="<?= cache_safe('/ui/js/opnsense_webauthn.js') ?>"></script>
+<script>
+    $( document ).ready(function() {
+        if (!webauthnSupported()) {
+            return;
+        }
+        $("#webauthn_pl_btn").show().click(function (e) {
+            e.preventDefault();
+            $.post(window.location.href, {webauthn_start: 'passwordless'}, function (data) {
+                if (data.status !== 'ok') {
+                    return;
+                }
+                navigator.credentials.get(webauthnPrepareGetOptions(data.args)).then(function (credential) {
+                    $("#webauthn_pl_response").val(webauthnPackAssertion(credential));
+                    $("#webauthn_pl_form").submit();
+                }).catch(function () {
+                    /* user aborted or authenticator error */
+                });
+            }, 'json');
+        });
+    });
+</script>
+<?php    endif ?>
+
       <?php if (!$have_cookies && isset($_POST['login'])) : ?>
         <br /><br />
         <span class="text-danger">
@@ -426,6 +585,97 @@ function display_login_form($Login_Error)
       <?php endif; ?>
 
           </div>
+
+      </main>
+      <div class="login-foot text-center">
+        <a target="_blank" href="<?= $product->website() ?>"><?= $product->name() ?></a> (c) <?= $product->copyright_years() ?>
+        <a target="_blank" href="<?= $product->copyright_url() ?>"><?= $product->copyright_owner() ?></a>
+      </div>
+
+    </div>
+
+    </body>
+  </html>
+<?php }
+
+function display_webauthn_form($publicKeyArgs)
+{
+    $product = product::getInstance();
+    $args_json = json_encode($publicKeyArgs, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
+    ?><!doctype html>
+<html lang="<?= get_current_lang() ?>" class="no-js">
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge">
+
+    <meta name="robots" content="noindex, nofollow" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1" />
+
+    <title><?= gettext('Login') ?> | <?= $product->name() ?></title>
+
+    <link href="<?= cache_safe(get_themed_filename('/css/main.css')) ?>" rel="stylesheet">
+    <link href="<?= cache_safe(get_themed_filename('/images/favicon.png')) ?>" rel="shortcut icon">
+
+    <script src="/ui/js/jquery-3.5.1.min.js"></script>
+    <script src="<?= cache_safe('/ui/js/opnsense_webauthn.js') ?>"></script>
+
+    <?php if (get_themed_filename('/js/theme.js', true)) : ?>
+    <script src="<?= cache_safe(get_themed_filename('/js/theme.js')) ?>"></script>
+    <?php endif ?>
+
+  </head>
+  <body class="page-login">
+
+  <div class="container">
+    <main class="login-modal-container">
+      <header class="login-modal-head" style="height:50px;">
+        <div class="navbar-brand">
+    <?php if (get_themed_filename('/images/default-logo.svg', true)) : ?>
+          <img src="<?= cache_safe(get_themed_filename('/images/default-logo.svg')) ?>" height="30" alt="logo" />
+    <?php else : ?>
+          <img src="<?= cache_safe(get_themed_filename('/images/default-logo.png')) ?>" height="30" alt="logo" />
+    <?php endif ?>
+        </div>
+      </header>
+
+      <div class="login-modal-content">
+        <div id="inputerrors" class="text-danger" style="display:none"><?= gettext('Passkey validation failed or was cancelled, please retry.') ?></div><br />
+
+        <p><?= gettext('Please confirm your identity with your passkey to complete the login.') ?></p>
+
+        <form method="post" id="webauthn_iform">
+          <input type="hidden" name="webauthn_login" value="1" />
+          <input type="hidden" name="webauthn_response" id="webauthn_response" value="" />
+        </form>
+
+        <button type="button" id="webauthn_retry" class="btn btn-primary" style="display:none"><?= gettext('Retry') ?></button>
+        <a href="/" class="pull-right"><?= gettext('Back to login') ?></a>
+
+        <script>
+            var webauthn_args = <?= $args_json ?>;
+            function webauthn_ceremony() {
+                $("#inputerrors").hide();
+                if (!webauthnSupported()) {
+                    $("#inputerrors").show();
+                    return;
+                }
+                /* webauthnPrepareGetOptions mutates its input, hand it a fresh copy on every attempt */
+                let options = webauthnPrepareGetOptions(JSON.parse(JSON.stringify(webauthn_args)));
+                navigator.credentials.get(options).then(function (credential) {
+                    $("#webauthn_response").val(webauthnPackAssertion(credential));
+                    $("#webauthn_iform").submit();
+                }).catch(function () {
+                    $("#inputerrors").show();
+                    $("#webauthn_retry").show();
+                });
+            }
+            $( document ).ready(function() {
+                $("#webauthn_retry").click(webauthn_ceremony);
+                webauthn_ceremony();
+            });
+        </script>
+
+      </div>
 
       </main>
       <div class="login-foot text-center">

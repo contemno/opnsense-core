@@ -144,6 +144,27 @@ class Local extends Base implements IAuthConnector
     }
 
     /**
+     * check if the user is neither disabled nor expired
+     * @param SimpleXMLElement $userObject user settings (xml section)
+     * @return bool user may authenticate
+     */
+    protected function userIsEnabled($userObject)
+    {
+        if (!empty((string)$userObject->disabled)) {
+            // disabled user
+            return false;
+        }
+        if (
+            !empty($userObject->expires)
+            && strtotime("-1 day") > strtotime(date("m/d/Y", strtotime((string)$userObject->expires)))
+        ) {
+            // expired user
+            return false;
+        }
+        return true;
+    }
+
+    /**
      * authenticate user against local database (in config.xml)
      * @param string|SimpleXMLElement $username username (or xml object) to authenticate
      * @param string $password user password
@@ -153,15 +174,7 @@ class Local extends Base implements IAuthConnector
     {
         $userObject = $this->getUser($username);
         if ($userObject != null) {
-            if (!empty((string)$userObject->disabled)) {
-                // disabled user
-                return false;
-            }
-            if (
-                !empty($userObject->expires)
-                && strtotime("-1 day") > strtotime(date("m/d/Y", strtotime((string)$userObject->expires)))
-            ) {
-                // expired user
+            if (!$this->userIsEnabled($userObject)) {
                 return false;
             }
             if (password_verify($password, (string)$userObject->password)) {

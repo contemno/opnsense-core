@@ -99,6 +99,34 @@ class User extends BaseModel
     }
 
     /**
+     * @param string $id base64url encoded webauthn credential id
+     * @return User object
+     */
+    public function getUserByWebAuthnCredentialId(string $id)
+    {
+        foreach ($this->user->iterateItems() as $node) {
+            if ($node->webauthn_credentials->get($id) !== null) {
+                return $node;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * @return array list of webauthn credential records (without key material)
+     */
+    public function getWebAuthnCredentials()
+    {
+        $result = [];
+        foreach ($this->user->iterateItems() as $node) {
+            foreach ($node->webauthn_credentials->all() as $credential) {
+                $result[] = array_merge(['username' => (string)$node->name], $credential);
+            }
+        }
+        return $result;
+    }
+
+    /**
      * @param string username
      * @return array list of privileges for this user
      */

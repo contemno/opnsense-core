@@ -46,7 +46,8 @@ class UserController extends ApiMutableModelControllerBase
     protected static $internalModelClass = 'OPNsense\Auth\User';
 
     private $export_ignore = [
-        'uid', 'comments', 'password', 'authorizedkeys', 'otp_seed', 'scope', 'scrambled_password', 'dashboard'
+        'uid', 'comments', 'password', 'authorizedkeys', 'otp_seed', 'scope', 'scrambled_password', 'dashboard',
+        'webauthn_credentials'
     ];
 
     private function getHostname()
@@ -287,6 +288,29 @@ class UserController extends ApiMutableModelControllerBase
                 }
             }
             Config::getInstance()->unlock();
+        }
+        return ["result" => "failed"];
+    }
+
+    public function searchWebauthnAction()
+    {
+        return $this->searchRecordsetBase($this->getModel()->getWebAuthnCredentials());
+    }
+
+    public function delWebauthnAction($id)
+    {
+        /* credential ids are base64url encoded and therefore url safe as-is */
+        $credentialId = (string)$id;
+        if (!empty($credentialId) && $this->request->isPost()) {
+            Config::getInstance()->lock();
+            $user = $this->getModel()->getUserByWebAuthnCredentialId($credentialId);
+            if ($user !== null) {
+                $user->webauthn_credentials->del($credentialId);
+                $this->save(false, true);
+                return ['result' => 'deleted'];
+            } else {
+                return ['result' => 'not found'];
+            }
         }
         return ["result" => "failed"];
     }

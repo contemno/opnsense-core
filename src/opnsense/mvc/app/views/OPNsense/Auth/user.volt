@@ -126,6 +126,19 @@
             datakey: 'id'
         });
 
+        let grid_webauthn = $("#grid-webauthn").UIBootgrid({
+            search:'/api/auth/user/search_webauthn/',
+            del:'/api/auth/user/del_webauthn/',
+            datakey: 'id',
+            options: {
+                formatters: {
+                    datetime: function (column, row) {
+                        return row[column.id] ? (new Date(row[column.id] * 1000)).toLocaleString() : '';
+                    }
+                }
+            }
+        });
+
         /**
          * OTP field markup
          **/
@@ -192,6 +205,7 @@
 <ul class="nav nav-tabs" data-tabs="tabs" id="maintabs">
     <li class="active"><a data-toggle="tab" href="#user">{{ lang._('Users') }}</a></li>
     <li><a data-toggle="tab" href="#apikeys" id="tab_apikeys"> {{ lang._('ApiKeys') }} </a></li>
+    <li><a data-toggle="tab" href="#webauthn" id="tab_webauthn"> {{ lang._('Passkeys') }} </a></li>
 </ul>
 
 <div class="tab-content content-box">
@@ -229,6 +243,29 @@
                     <th data-column-id="id" data-type="string" data-identifier="true" data-visible="false">{{ lang._('ID') }}</th>
                     <th data-column-id="username" data-type="string">{{ lang._('Username') }}</th>
                     <th data-column-id="key" data-type="string">{{ lang._('Api key') }}</th>
+                    <th data-column-id="commands" data-width="11em" data-formatter="commands" data-sortable="false">{{ lang._('Commands') }}</th>
+                </tr>
+            </thead>
+            <tbody>
+            </tbody>
+            <tfoot>
+                <tr>
+                    <td></td>
+                    <td>
+                        <button data-action="deleteSelected" type="button" class="btn btn-xs btn-default"><span class="fa fa-fw fa-trash-o"></span></button>
+                    </td>
+                </tr>
+            </tfoot>
+        </table>
+    </div>
+    <div id="webauthn" class="tab-pane fade in">
+        <table id="grid-webauthn" class="table table-condensed table-hover table-striped table-responsive">
+            <thead>
+                <tr>
+                    <th data-column-id="id" data-type="string" data-identifier="true" data-visible="false">{{ lang._('ID') }}</th>
+                    <th data-column-id="username" data-type="string">{{ lang._('Username') }}</th>
+                    <th data-column-id="label" data-type="string">{{ lang._('Description') }}</th>
+                    <th data-column-id="created" data-type="string" data-formatter="datetime">{{ lang._('Created') }}</th>
                     <th data-column-id="commands" data-width="11em" data-formatter="commands" data-sortable="false">{{ lang._('Commands') }}</th>
                 </tr>
             </thead>

@@ -43,6 +43,9 @@ foreach (config_read_array('system', 'user', false) as $user) {
     }
 }
 
+/* passkeys can only be used when the GUI is visited on a hostname (not an IP address) */
+$webauthn_available = (new OPNsense\Auth\WebAuthn())->isAvailable();
+
 /* determine if the user is allowed to request a new OTP seed */
 $user_allow_gen_token = false;
 if (isset($config['system']['user_allow_gen_token'])) {
@@ -87,6 +90,80 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         } else {
             echo json_encode(["status" => "failed"]);
         }
+        exit;
+    } elseif (!empty($pconfig['webauthn_act'])) {
+        /* passkey (webauthn credential) management for the logged in user */
+        header("Content-Type: application/json");
+        $result = ["status" => "failed"];
+        $webauthn = new OPNsense\Auth\WebAuthn();
+        $mdl = new OPNsense\Auth\User();
+        $user = $userFound ? $mdl->getUserByName($username) : null;
+        if ($user != null && $webauthn->isAvailable()) {
+            switch ($pconfig['webauthn_act']) {
+                case 'list':
+                    $result = ["status" => "ok", "items" => $user->webauthn_credentials->all()];
+                    break;
+                case 'register_begin':
+                    $exclude = array_column($user->webauthn_credentials->all(), 'id');
+                    $begin = $webauthn->registerBegin((string)$user->uid, $username, $exclude);
+                    if ($begin !== null) {
+                        session_start();
+                        $_SESSION['webauthn_register_challenge'] = $begin['challenge'];
+                        session_write_close();
+                        $result = ["status" => "ok", "args" => $begin['args']];
+                    }
+                    break;
+                case 'register_finish':
+                    session_start();
+                    $challenge = $_SESSION['webauthn_register_challenge'] ?? '';
+                    /* single use */
+                    unset($_SESSION['webauthn_register_challenge']);
+                    session_write_close();
+                    $response = json_decode($pconfig['webauthn_response'] ?? '', true);
+                    if (!empty($challenge) && is_array($response) && !empty($response['response'])) {
+                        $credential = $webauthn->registerFinish(
+                            $response['response']['clientDataJSON'] ?? '',
+                            $response['response']['attestationObject'] ?? '',
+                            $challenge
+                        );
+                        if ($credential !== null) {
+                            $label = substr(trim($pconfig['webauthn_label'] ?? ''), 0, 64);
+                            if ($label == '') {
+                                $label = date('Y-m-d');
+                            }
+                            OPNsense\Core\Config::getInstance()->lock();
+                            if ($user->webauthn_credentials->add(
+                                $credential['id'],
+                                $credential['pk'],
+                                $credential['cnt'],
+                                $label
+                            )) {
+                                $mdl->serializeToConfig(false, true);
+                                OPNsense\Core\Config::getInstance()->save();
+                                $result = ["status" => "ok"];
+                            } else {
+                                OPNsense\Core\Config::getInstance()->unlock();
+                            }
+                        }
+                    }
+                    break;
+                case 'delete':
+                    if (!empty($pconfig['webauthn_id'])) {
+                        OPNsense\Core\Config::getInstance()->lock();
+                        if ($user->webauthn_credentials->del((string)$pconfig['webauthn_id'])) {
+                            $mdl->serializeToConfig(false, true);
+                            OPNsense\Core\Config::getInstance()->save();
+                            $result = ["status" => "ok"];
+                        } else {
+                            OPNsense\Core\Config::getInstance()->unlock();
+                        }
+                    }
+                    break;
+                default:
+                    break;
+            }
+        }
+        echo json_encode($result);
         exit;
     } else {
         /* we can continue without a password if nothing was provided */
@@ -171,6 +248,112 @@ $( document ).ready(function() {
 
 <script src="<?= cache_safe('/ui/js/jquery.qrcode.js') ?>"></script>
 <script src="<?= cache_safe('/ui/js/qrcode.js') ?>"></script>
+<script src="<?= cache_safe('/ui/js/opnsense_webauthn.js') ?>"></script>
+<script>
+$( document ).ready(function() {
+    if ($("#webauthn_credentials").length === 0) {
+        return;
+    }
+
+    function webauthnRefresh() {
+        $.post(window.location, {webauthn_act: 'list'}, function(data) {
+            let tbody = $("#webauthn_credentials > tbody").empty();
+            if (data.status === "ok") {
+                data.items.forEach(function (item) {
+                    let created = item.created ? (new Date(item.created * 1000)).toLocaleString() : '';
+                    let revoke = $('<button type="button" class="btn btn-xs btn-default webauthn_revoke" title="<?= html_safe(gettext('Revoke')) ?>"><i class="fa fa-fw fa-trash-o"></i></button>');
+                    revoke.data('credential-id', item.id);
+                    tbody.append(
+                        $("<tr/>").append(
+                            $("<td/>").text(item.label),
+                            $("<td/>").text(created),
+                            $("<td/>").append(revoke)
+                        )
+                    );
+                });
+            }
+        }, "json");
+    }
+
+    if (!webauthnSupported()) {
+        $("#webauthn_content").hide();
+        $("#webauthn_unsupported").show();
+    } else {
+        webauthnRefresh();
+    }
+
+    $("#webauthn_credentials").on("click", ".webauthn_revoke", function() {
+        let credential_id = $(this).data('credential-id');
+        BootstrapDialog.show({
+            type: BootstrapDialog.TYPE_DANGER,
+            title: "<?= html_safe(gettext('Passkeys')) ?>",
+            message: "<?= html_safe(gettext('Remove this passkey? You will no longer be able to use it to sign in.')) ?>",
+            buttons: [{
+                label: "<?= html_safe(gettext('No')) ?>",
+                action: function(dialogRef) {
+                    dialogRef.close();
+                }}, {
+                label: "<?= html_safe(gettext('Yes')) ?>",
+                action: function(dialogRef) {
+                    $.post(window.location, {webauthn_act: 'delete', webauthn_id: credential_id}, function() {
+                        webauthnRefresh();
+                    }, "json");
+                    dialogRef.close();
+                }
+            }]
+        });
+    });
+
+    $("#btn_add_passkey").click(function() {
+        let label_input = $('<input type="text" class="form-control" maxlength="64"/>');
+        label_input.attr('placeholder', "<?= html_safe(gettext('e.g. My security key')) ?>");
+        BootstrapDialog.show({
+            title: "<?= html_safe(gettext('Add passkey')) ?>",
+            message: function() {
+                return $("<div/>").append(
+                    $("<p/>").text("<?= html_safe(gettext('Provide a short description for this passkey.')) ?>"),
+                    label_input
+                );
+            },
+            buttons: [{
+                label: "<?= html_safe(gettext('Cancel')) ?>",
+                action: function(dialogRef) {
+                    dialogRef.close();
+                }}, {
+                label: "<?= html_safe(gettext('Continue')) ?>",
+                cssClass: 'btn-primary',
+                action: function(dialogRef) {
+                    let label = label_input.val();
+                    dialogRef.close();
+                    $.post(window.location, {webauthn_act: 'register_begin'}, function(data) {
+                        if (data.status !== "ok") {
+                            return;
+                        }
+                        navigator.credentials.create(webauthnPrepareCreateOptions(data.args)).then(function (credential) {
+                            $.post(window.location, {
+                                webauthn_act: 'register_finish',
+                                webauthn_response: webauthnPackAttestation(credential),
+                                webauthn_label: label
+                            }, function(data) {
+                                if (data.status !== "ok") {
+                                    BootstrapDialog.show({
+                                        type: BootstrapDialog.TYPE_DANGER,
+                                        title: "<?= html_safe(gettext('Passkeys')) ?>",
+                                        message: "<?= html_safe(gettext('The passkey could not be registered.')) ?>"
+                                    });
+                                }
+                                webauthnRefresh();
+                            }, "json");
+                        }).catch(function () {
+                            /* user aborted or authenticator error, nothing was registered */
+                        });
+                    }, "json");
+                }
+            }]
+        });
+    });
+});
+</script>
 <body>
 <?php include("fbegin.inc"); ?>
   <section class="page-content-main">
@@ -253,6 +436,50 @@ $( document ).ready(function() {
                       <div style="display:none;" id="otp_qrcode"></div>
                   </td>
               </tr>
+            </table>
+          </div>
+        </div>
+<?php endif; ?>
+<?php if ($userFound): ?>
+        <div class="tab-content content-box col-xs-12 __mb">
+          <div class="table-responsive">
+            <table class="table table-striped">
+              <tr>
+                <td style="width:22%"><strong><?= gettext('Passkeys') ?></strong></td>
+                <td style="width:78%; text-align:right"></td>
+              </tr>
+<?php if (!$webauthn_available): ?>
+              <tr>
+                <td colspan="2">
+                  <?= gettext('Passkeys require accessing the firewall via its hostname, not an IP address.') ?>
+                </td>
+              </tr>
+<?php else: ?>
+              <tr>
+                <td><i class="fa fa-info-circle text-muted"></i> <?= gettext('Registered passkeys') ?></td>
+                <td>
+                  <div style="display:none;" id="webauthn_unsupported">
+                    <?= gettext('This browser does not support passkeys, or the connection is not secure (https required).') ?>
+                  </div>
+                  <div id="webauthn_content">
+                    <table class="table table-condensed" id="webauthn_credentials">
+                      <thead>
+                        <tr>
+                          <th><?= gettext('Description') ?></th>
+                          <th><?= gettext('Created') ?></th>
+                          <th></th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                      </tbody>
+                    </table>
+                    <button type="button" class="btn btn-primary" id="btn_add_passkey">
+                      <i class="fa fa-key fa-fw"></i> <?= gettext('Add passkey') ?>
+                    </button>
+                  </div>
+                </td>
+              </tr>
+<?php endif; ?>
             </table>
           </div>
         </div>
