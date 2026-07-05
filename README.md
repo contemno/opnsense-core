@@ -29,6 +29,18 @@ Notes on how to build OPNsense can be found in the tools repository:
 
 https://github.com/opnsense/tools
 
+dhcp6c upstream (fork note)
+===========================
+
+This fork emits the dhcp6c `allow-missing` keyword for tracked
+interfaces marked "Dynamic device", which the stock WIDE-DHCPv6 client
+rejects.  The dhcp6c package for this fork is therefore built from:
+
+https://github.com/contemno/dhcp6c
+
+See [build/README.md](./build/README.md) for how to build that package
+or bake it into a firmware image together with this core.
+
 Contribute
 ==========
 
