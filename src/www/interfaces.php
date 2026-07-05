@@ -335,6 +335,7 @@ function store_track6_idassoc6(&$new_config, &$pconfig)
     if (!empty($pconfig["{$pconfig['type6']}_assoc_pd"])) {
         $new_config['track6_assoc_pd'] = $pconfig["{$pconfig['type6']}_assoc_pd"];
     }
+    $new_config['track6_allow_missing'] = !empty($pconfig["{$pconfig['type6']}_allow_missing"]);
     if ($pconfig['type6'] == 'track6') {
         /* this is not needed in the new world */
         $new_config['dhcpd6track6allowoverride'] = !empty($pconfig['dhcpd6track6allowoverride']);
@@ -526,6 +527,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
         'subnetv6',
         'track6-interface',
         'track6-prefix-id',
+        'track6_allow_missing',
         'track6_assoc_pd',
         'track6_ifid',
         'track6_prefix_range',
@@ -549,7 +551,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
     $pconfig['dhcpd6track6allowoverride'] = isset($a_interfaces[$if]['dhcpd6track6allowoverride']);
     $pconfig['dhcp6_request_dns'] = empty($pconfig['dhcp6_norequest_dns']);
 
-    foreach(['-interface', '-prefix-id', '-prefix-id--hex', '_assoc_pd', '_ifid', '_ifid--hex', '_prefix_range'] as $fieldname) {
+    foreach(['-interface', '-prefix-id', '-prefix-id--hex', '_allow_missing', '_assoc_pd', '_ifid', '_ifid--hex', '_prefix_range'] as $fieldname) {
         /* only for form consistency */
         $pconfig["idassoc6{$fieldname}"] = $pconfig["track6{$fieldname}"];
     }
@@ -2701,6 +2703,16 @@ include("head.inc");
                             </div>
                           </td>
                         </tr>
+                        <tr>
+                          <td><a id="help_for_idassoc6_allow_missing" href="#" class="showhelp"><i class="fa fa-info-circle"></i></a> <?= gettext('Dynamic device') ?></td>
+                          <td>
+                            <input name="idassoc6_allow_missing" type="checkbox" value="yes" <?= !empty($pconfig['idassoc6_allow_missing']) ? 'checked="checked"' : '' ?>/>
+                            <?= gettext('Allow this device to be missing when the DHCPv6 client starts') ?>
+                            <div class="hidden" data-for="help_for_idassoc6_allow_missing">
+                              <?= gettext('When set, the generated DHCPv6 client configuration marks this prefix-interface with allow-missing: a device that does not exist yet (e.g. a ZeroTier or other tunnel interface created after boot) is logged as a warning instead of aborting the client, so DHCPv6 keeps working on all other interfaces. The delegated prefix is applied automatically once the device appears and the interface is configured. Requires a dhcp6c build that supports allow-missing; the stock client rejects the keyword as a configuration error.') ?>
+                            </div>
+                          </td>
+                        </tr>
                       </tbody>
                     </table>
                   </div>
@@ -2773,6 +2785,16 @@ include("head.inc");
                             <input name="track6_assoc_pd" type="text" id="track6_assoc_pd" placeholder="<?= html_safe(interface_dhcpv6_id($pconfig['track6-interface'])) ?>" value="<?= html_safe($pconfig['track6_assoc_pd']) ?>" />
                             <div class="hidden" data-for="help_for_track6_assoc_pd">
                               <?= gettext('The ID to use for prefix request identity association if required to be non-standard.') ?>
+                            </div>
+                          </td>
+                        </tr>
+                        <tr>
+                          <td><a id="help_for_track6_allow_missing" href="#" class="showhelp"><i class="fa fa-info-circle"></i></a> <?= gettext('Dynamic device') ?></td>
+                          <td>
+                            <input name="track6_allow_missing" type="checkbox" value="yes" <?= !empty($pconfig['track6_allow_missing']) ? 'checked="checked"' : '' ?>/>
+                            <?= gettext('Allow this device to be missing when the DHCPv6 client starts') ?>
+                            <div class="hidden" data-for="help_for_track6_allow_missing">
+                              <?= gettext('When set, the generated DHCPv6 client configuration marks this prefix-interface with allow-missing: a device that does not exist yet (e.g. a ZeroTier or other tunnel interface created after boot) is logged as a warning instead of aborting the client, so DHCPv6 keeps working on all other interfaces. The delegated prefix is applied automatically once the device appears and the interface is configured. Requires a dhcp6c build that supports allow-missing; the stock client rejects the keyword as a configuration error.') ?>
                             </div>
                           </td>
                         </tr>
